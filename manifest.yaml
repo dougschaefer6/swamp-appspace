@@ -23,3 +23,7 @@ models:
   - appspace/reservation.ts
   - appspace/user.ts
   - appspace/visitor.ts
+
+# Resolve models, workflows and skills relative to this manifest (repo-root layout).
+paths:
+  base: manifest
