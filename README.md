@@ -1,12 +1,17 @@
 # @dougschaefer/appspace
 
-Swamp extension for Appspace Cloud v3 — administration toolkit covering
-digital-signage devices, room reservations and events, the user directory,
-visitor management with native walk-in routing, and the full custom card
-development lifecycle (including pulling existing cards from a tenant for
-customization).
+A Swamp extension for Appspace Cloud v3 that works as an administration toolkit
+across digital-signage devices, room reservations and events, the user
+directory, and visitor management with native walk-in routing, and that carries
+the whole custom card development lifecycle, including pulling existing cards
+from a tenant so they can be customized.
 
 ## Models
+
+The extension splits the tenant into seven models, one per Appspace v3 service
+area, and they all authenticate the same way from shared global arguments (see
+[Configuration in models](#configuration-in-models)). The table lists each model
+with its purpose and every method it exposes.
 
 | Model | Purpose | Methods |
 | --- | --- | --- |
@@ -19,6 +24,10 @@ customization).
 | `@dougschaefer/appspace-platform` | Read-only discovery of the tenant's v3 services and endpoints | discover, probe |
 
 ### Walk-in workflow (one method call)
+
+A walk-in visitor needs a visitor record and a DropIn invitation, and
+`createDropInInvitation` creates both in a single call so the host notification
+fires through Appspace's own routing:
 
 ```bash
 swamp model method run my-visitor createDropInInvitation --input '{
@@ -40,10 +49,10 @@ bodies it would send in `dropInPlan`. A live run first looks for an open DropIn
 invitation for the same visitor email and host; if one exists it is recorded and
 no second notification goes out.
 
-This creates the visitor record + a DropIn invitation in one shot. Appspace's
-configured Notifications (Teams Passport bot, Appspace app push, Concierge
-fan-out, email) handle routing automatically — **no card-side webhook
-required**. Configure your notification routing in `Admin > Notifications` and
+A live run creates the visitor record and the DropIn invitation together, and
+Appspace's configured Notifications (Teams Passport bot, Appspace app push,
+Concierge fan-out, email) handle the routing from there, so **no card-side
+webhook is required**. Configure your notification routing in `Admin > Notifications` and
 your concierge assignments in `Admin > Reservations > Concierge`.
 
 ### Creating a reservation
@@ -61,6 +70,11 @@ and books nothing until you pass `"dryRun": false`. A live booking that answers
 success.
 
 ### Card customization workflow (replaces the manual curl-loop staging)
+
+Customizing an existing card runs from finding its template through pulling its
+source, editing, validating and packaging, and every step except the final
+upload is a model method. The sequence below replaces staging files by hand with
+a loop of curl calls:
 
 ```bash
 # 1. Find the card you want to customize
@@ -104,10 +118,10 @@ swamp model method run my-card package --input '{
 ### Inspecting deployed channel content (debugging "is the kiosk seeing what I configured?")
 
 When a card is added to a channel, Appspace makes a content item with its own
-per-instance `model.json` overrides — distinct from the library template's
-defaults. The kiosk runtime consumes those overrides, not the template defaults.
-So when a configured value isn't behaving as expected, the authoritative answer
-is the live `model.json` on the content item.
+per-instance `model.json` overrides, separate from the library template's
+defaults, and the kiosk runtime consumes those overrides rather than the template
+defaults. When a configured value isn't behaving as expected, the authoritative
+answer is therefore the live `model.json` on the content item.
 
 ```bash
 # Probe a channel: returns channel metadata + every playlist item + the
@@ -124,18 +138,18 @@ swamp model method run my-card getContentModel --input '{
 ```
 
 Both methods write a `contentModel` resource named `<contentId>-v<version>`
-whose `inputs` field holds the same shape as the card's `model.json` — each
-schema input with its currently-saved value. Use this to verify host UUIDs, host
+whose `inputs` field holds the same shape as the card's `model.json`, with each
+schema input carrying its currently saved value. Use this to verify host UUIDs, host
 emails, copy strings, and toggle states match what was intended.
 
 ## Card customization pitfalls (read before re-basing on a customer's card)
 
-These are lessons from real customization work that would otherwise cost hours
-of debugging.
+These are lessons I took from real customization work, written down because
+each one would otherwise cost hours of debugging.
 
 ### 1. Customer-modified cards may have stripped bundles
 
-Appspace's official Visitor Kiosk Card ships ~340 files (~50MB unpacked) — icon
+Appspace's official Visitor Kiosk Card ships ~340 files (~50MB unpacked): icon
 fonts, 25 language translation dictionaries, ~150 React components, help text,
 configcat, smcta SVGs. When customers customize and re-upload a card, their
 build process often strips dynamically-loaded files (anything not referenced
@@ -143,9 +157,9 @@ statically from `index.html`). The card _runs_, but with broken icons (missing
 fonts), untranslated keys (missing `console/lang/*.json`), and missing UI
 components.
 
-**`pullCard` follows what's referenced from index.html — it can't see
+**`pullCard` follows what's referenced from index.html, so it can't see
 dynamically-loaded files.** If you `pullCard` a customer's customized card to
-re-base on, you inherit their stripped bundle. To avoid:
+re-base on, you inherit their stripped bundle. Two habits avoid that:
 
 - For an established Appspace card type (Visitor Kiosk, Banner, Counter, Alert,
   etc.), **download the official template type's full bundle as a fresh upload**
@@ -155,15 +169,15 @@ re-base on, you inherit their stripped bundle. To avoid:
   type, and `pullCard` logs a warning when `includeAssets` pulls fewer than 50.
   If it returns 22 files, you almost certainly have a stripped bundle.
 
-### 2. AngularJS template overrides — `$templateCache` races
+### 2. AngularJS template overrides and `$templateCache` races
 
 The customer-bundled `templates-*.js` registers all card templates against a
 specific module (often `as.console`). If your patch puts a template into
 `$templateCache` from a different module's `.run()` block, AngularJS load-order
-doesn't guarantee yours wins. Symptom: your customizations don't appear at
-runtime, even though the patch script clearly loads.
+doesn't guarantee yours wins, and the symptom is that your customizations don't
+appear at runtime even though the patch script clearly loads.
 
-**Robust pattern**: use `$provide.decorator()` to override the _directive
+**Reliable pattern**: use `$provide.decorator()` to override the _directive
 definition object_ directly:
 
 ```js
@@ -183,7 +197,7 @@ angular.module("as.guests").config(["$provide", function ($provide) {
 
 This sets the template on the directive itself; nothing else can override it.
 
-### 3. New screens — use UI Router states, not in-place ng-show toggles
+### 3. New screens: use UI Router states, not in-place ng-show toggles
 
 If your customization adds a new "screen" (form, confirmation, etc.), register
 it as a new state via `$stateProvider.state(...)` in a config block on
@@ -201,7 +215,7 @@ angular.module("as.guests").config([
 ```
 
 Navigate with `visitorKioskHelper.goNext("walkin")`. This makes your screen
-behave like a real kiosk state — the Cancel/Back buttons in the kiosk shell
+behave like a real kiosk state, as the Cancel/Back buttons in the kiosk shell
 auto-render, the state machine handles transitions, and your component lifecycle
 runs (`$onInit`, `$onDestroy`).
 
@@ -210,18 +224,19 @@ runs (`$onInit`, `$onDestroy`).
 If you need to inject CSS to hide platform UI elements, the `<style>` tag needs
 to land in `document.head` AFTER all platform stylesheets, with sufficient
 selector specificity to win. Some kiosk runtimes don't have `document.head`
-ready when the patch script first runs — inject from BOTH a synchronous IIFE
+ready when the patch script first runs, so inject from BOTH a synchronous IIFE
 (works for normal browsers) AND a `.run()` block fired through `$timeout(0)`
 after Angular bootstrap (catches the late-DOM cases).
 
 ### 5. Hidden v3 endpoints
 
 The public OpenAPI at `/api/v3/<service>/openapi` significantly underrepresents
-the API surface. Notable hidden endpoints I found by reading the bundled JS:
+the API surface. These are the notable hidden endpoints I found by reading the
+bundled JS:
 
-- `POST /api/v3/visitormanagement/visitors` — create a visitor (OpenAPI only
-  shows DELETE/PATCH on `/visitors/{id}`)
-- `POST /api/v3/visitormanagement/invitations` — create an invitation
+- `POST /api/v3/visitormanagement/visitors` creates a visitor (OpenAPI only
+  shows DELETE/PATCH on `/visitors/{id}`).
+- `POST /api/v3/visitormanagement/invitations` creates an invitation
   (`type: "DropIn"` for walk-ins). This is what fires the host-notification
   chain (Teams Passport bot, Concierge fan-out, Appspace app push, email).
 
@@ -231,14 +246,14 @@ When the public OpenAPI says something is impossible, grep the card bundle's
 ## Authentication
 
 Appspace API v3 uses a Subject ID + Refresh Token pair. Both are issued at token
-creation time and **the refresh token is shown only once** — capture both values
-immediately.
+creation time, and **the refresh token is shown only once**, so capture both values
+immediately using these steps:
 
 1. In the Appspace console: **Admin → Integrations → API Tokens → +ADD**
 2. Name the token, attach it to a Service Account user with appropriate
    permissions (User Reader, Device Reader, Reservation Reader/Writer, etc.)
 3. On the confirmation screen, copy **both** the Subject ID and the Refresh
-   Token. Save the Refresh Token immediately — it cannot be retrieved later.
+   Token. Save the Refresh Token immediately, because it cannot be retrieved later.
 
 Store credentials in a swamp vault:
 
@@ -249,14 +264,15 @@ echo -n "<refresh-token-uuid>"    | swamp vault put appspace refresh-token
 echo -n "https://<tenant>.cloud.appspace.com" | swamp vault put appspace base-url
 ```
 
-The `base-url` differs by tenant — public cloud is
-`https://api.cloud.appspace.com`, dedicated tenants use the form
-`https://appNN.cloud.appspace.com` (your specific cluster — replace `NN` with
-the number assigned to your tenant).
+The `base-url` differs by tenant. Public cloud is
+`https://api.cloud.appspace.com`, and dedicated tenants use the form
+`https://appNN.cloud.appspace.com`, where `NN` is the number of the cluster
+assigned to your tenant.
 
 ## Configuration in models
 
-All seven models share global arguments resolved from the vault:
+All seven models share the same three global arguments, resolved from the
+vault entries created above:
 
 ```yaml
 attributes:
@@ -271,14 +287,12 @@ lifetime returned by Appspace, minus a 60-second safety buffer).
 ## Token permissions
 
 The Service Account user the token impersonates inherits its scopes from the
-account user object. For full coverage:
-
-- Device management — User Manager + Device Reader/Writer
-- Reservation management — Reservation Reader/Writer
-- Card management — Library Reader/Writer
-
-Operational methods (sendCommand, createTaskDeployment, deleteReservation)
-require write scopes; queries are read-only.
+account user object, so the permissions assigned to that user decide which
+models work. Full coverage needs User Manager plus Device Reader/Writer for
+device management, Reservation Reader/Writer for reservation management, and
+Library Reader/Writer for card management. Operational methods (sendCommand,
+createTaskDeployment, deleteReservation) require write scopes, while queries are
+read-only.
 
 ## Dry-run writes
 
@@ -374,6 +388,12 @@ sensitive.
 
 ## Calls aligned with the published OpenAPI
 
+Several methods were brought into line with the request and response shapes the
+Appspace v3 OpenAPI documents, and in a few places the live API disagrees with
+the spec, in which case the method follows what the API and console actually do.
+Each note below records what a method sends and why, so a caller upgrading from
+an earlier version can see what changed.
+
 - `getStatuses` needs a `locationId`. The Device Service OpenAPI declares no
   parameters for `GET /api/v3/devices/devicestatuses`, but the API answers 400
   "A location must be specified" without one. The method sends `locationId` and
@@ -454,14 +474,15 @@ idempotent; `pullCard` enforces size caps.
 
 ## Custom card development
 
-Custom card development on Appspace has one important hard limit:
+Custom card development on Appspace has one hard limit that shapes the whole
+workflow:
 
 **`POST /api/v3/libraries/cardtemplatetypes` is not exposed in the public v3 API
 (HTTP 405).** A new card template type can only be registered by uploading the
 .zip via the Appspace console (`Library > Cards > Upload`). After that one-time
 step, all instance management is REST-driven.
 
-The `appspace-card` model bridges this gap:
+The `appspace-card` model bridges this gap in three stages:
 
 1. **Build locally**: `scaffold` → edit → `validate` → (optional `build`) →
    `package`. The `package` method emits a .zip with the contents-not-folder
@@ -475,16 +496,16 @@ The `appspace-card` model bridges this gap:
 
 Every card requires three JSON files plus an `index.html` entry point:
 
-- `manifest.json` — card identity (Id, Name, Version, Startup, Schema, Model,
+- `manifest.json`: card identity (Id, Name, Version, Startup, Schema, Model,
   Thumbnail, DisplayFormats, Network.RequiresConnection, BaseCardTemplate, and
   optional CloudScopes/ConstellationScopes/TopicSubscriptions/Passports).
-- `schema.json` — defines the admin-facing configuration form. Supports 19+
+- `schema.json`: defines the admin-facing configuration form. Supports 19+
   input types (textbox, richtext, fileupload, fontupload, colorpicker, radio,
   dropdown, multiselect, celldata, datepicker, duration, toggle, checkbox,
   textstyle, background, label, text, tagsinput, textarea), input grouping,
   conditional visibility (`conditions` DSL), validation, and separate
   `editor`/`themeeditor` views.
-- `model.json` — default values matching schema input names, as an array of
+- `model.json`: default values matching schema input names, as an array of
   `{name, type, value}`. The Golden Rule: every named schema input needs a
   matching entry in `model.inputs`. Use the array form; the player delivers
   models that way and CardAPI iterates `model.inputs` as an array, so an object
@@ -573,9 +594,9 @@ functional: `authorization`, `users`, `reservation`, `channeldirectory`,
 `channelplaylist`, `livechannel`, `libraries`, `devices`, `networks` (Player
 Properties), and `visitormanagement`. The `contentfeed` service is not modeled. The `signschannel` (Advanced Channel) service returned 500
 InternalServerError on the tenant used for development and is not modeled here.
-Service availability may vary by tenant version — if a method unexpectedly
+Service availability may vary by tenant version, so if a method unexpectedly
 errors, check `/api/v3/<service>/openapi` on your tenant.
 
 The deprecated `appNN.cloud.appspace.com/docs` API is not used and should not be
-referenced — it lists services (networks, spaces, accounts, applications,
+referenced, because it lists services (networks, spaces, accounts, applications,
 campaigns, notifications, webhooks, system actions) that are not present in v3.
